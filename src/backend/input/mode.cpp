@@ -41,40 +41,97 @@ static int findComponent(const std::string& subpath, OpenVRInputType type, const
     return -1;
 }
 
+static std::optional<float> readFloatParam(const nlohmann::json::object_t& parameters, const std::string& key)
+{
+    auto it = parameters.find(key);
+    if (it == parameters.end() || it->second.is_null())
+    {
+        return std::nullopt;
+    }
+    if (it->second.is_number())
+    {
+        return it->second.get<float>();
+    }
+    if (it->second.is_string())
+    {
+        try
+        {
+            return std::stof(it->second.get<std::string>());
+        }
+        catch (...)
+        {
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
+static bool readBoolParam(const nlohmann::json::object_t& parameters, const std::string& key, bool defaultValue = false)
+{
+    auto it = parameters.find(key);
+    if (it == parameters.end() || it->second.is_null())
+    {
+        return defaultValue;
+    }
+    if (it->second.is_boolean())
+    {
+        return it->second.get<bool>();
+    }
+    if (it->second.is_string())
+    {
+        const std::string& s = it->second.get<std::string>();
+        if (s == "true" || s == "1") return true;
+        if (s == "false" || s == "0") return false;
+        return defaultValue;
+    }
+    if (it->second.is_number())
+    {
+        return it->second.get<float>() != 0.0f;
+    }
+    return defaultValue;
+}
+
+static std::string readStringParam(const nlohmann::json::object_t& parameters, const std::string& key, const std::string& defaultValue = "")
+{
+    auto it = parameters.find(key);
+    if (it != parameters.end() && it->second.is_string())
+    {
+        return it->second.get<std::string>();
+    }
+    return defaultValue;
+}
+
 static Mode::ForceInput readForceInput(const nlohmann::json::object_t& parameters)
 {
-    if (parameters.contains("force_input"))
+    const std::string forceInputString = readStringParam(parameters, "force_input");
+    if (forceInputString == "click")
     {
-        const std::string& forceInputString = parameters.at("force_input");
-        if (forceInputString == "click")
-        {
-            return Mode::ForceInput::CLICK;
-        }
-        else if (forceInputString == "touch")
-        {
-            return Mode::ForceInput::TOUCH;
-        }
-        else if (forceInputString == "position")
-        {
-            return Mode::ForceInput::POSITION;
-        }
-        else if (forceInputString == "force")
-        {
-            return Mode::ForceInput::FORCE;
-        }
+        return Mode::ForceInput::CLICK;
+    }
+    else if (forceInputString == "touch")
+    {
+        return Mode::ForceInput::TOUCH;
+    }
+    else if (forceInputString == "position")
+    {
+        return Mode::ForceInput::POSITION;
+    }
+    else if (forceInputString == "force")
+    {
+        return Mode::ForceInput::FORCE;
     }
     return Mode::ForceInput::NONE;
 }
 
 static void readThresholds(const nlohmann::json::object_t& parameters, const std::string& prefix, std::optional<float>& activateThreshold, std::optional<float>& deactivateThreshold)
 {
-    if (parameters.contains(prefix + "_activate_threshold"))
+    if (auto v = readFloatParam(parameters, prefix + "_activate_threshold"))
     {
-        activateThreshold = parameters.at(prefix + "_activate_threshold");
+        activateThreshold = *v;
     }
-    if (parameters.contains(prefix + "_deactivate_threshold"))
+    if (auto v = readFloatParam(parameters, prefix + "_deactivate_threshold"))
     {
-        deactivateThreshold = parameters.at(prefix + "_deactivate_threshold");
+        deactivateThreshold = *v;
     }
 }
 
@@ -383,8 +440,8 @@ void Mode::BasicButtonFilter::readParameters(const nlohmann::json::object_t& par
     forceInput = readForceInput(parameters);
     readThresholds(parameters, "click", clickActivateThreshold, clickDeactivateThreshold);
     readThresholds(parameters, "touch", touchActivateThreshold, touchDeactivateThreshold);
-    touchyClick = parameters.contains("touchy_click") ? parameters.at("touchy_click").get<bool>() : false;
-    stickyClick = parameters.contains("sticky_click") ? parameters.at("sticky_click").get<bool>() : false;
+    touchyClick = readBoolParam(parameters, "touchy_click", false);
+    stickyClick = readBoolParam(parameters, "sticky_click", false);
     readThresholds(parameters, "sticky", stickyActivateThreshold, stickyDeactivateThreshold);
 }
 
@@ -852,27 +909,20 @@ std::vector<InputState> TriggerMode::update(const InputState* inputStates, long 
 
 JoystickMode::JoystickMode(const nlohmann::json::object_t& parameters)
 {
-    if (parameters.contains("invert"))
+    const std::string invert = readStringParam(parameters, "invert");
+    invertX = invert == "x" || invert == "xy";
+    invertY = invert == "y" || invert == "xy";
+    if (auto v = readFloatParam(parameters, "deadzone_pct"))
     {
-        const std::string& invert = parameters.at("invert");
-        invertX = invert == "x" || invert == "xy";
-        invertY = invert == "y" || invert == "xy";
+        deadZone = *v / 100.0f;
     }
-    else
+    if (auto v = readFloatParam(parameters, "maxzone_pct"))
     {
-        invertX = invertY = false;
+        maxZone = *v / 100.0f;
     }
-    if (parameters.contains("deadzone_pct"))
+    if (auto v = readFloatParam(parameters, "exponent"))
     {
-        deadZone = parameters.at("deadzone_pct").get<float>() / 100.0f;
-    }
-    if (parameters.contains("maxzone_pct"))
-    {
-        maxZone = parameters.at("maxzone_pct").get<float>() / 100.0f;
-    }
-    if (parameters.contains("exponent"))
-    {
-        exponent = parameters.at("exponent").get<float>();
+        exponent = *v;
     }
 
     button.readParameters(parameters);
@@ -1048,17 +1098,17 @@ std::vector<InputState> JoystickMode::update(const InputState* inputStates, long
 
 DpadMode::DpadMode(const nlohmann::json::object_t& parameters, OpenVRProfileInputType profileInputType)
 {
-    subMode = parameters.contains("sub_mode") && parameters.at("sub_mode") == "touch" ? SubMode::TOUCH : SubMode::CLICK;
+    subMode = readStringParam(parameters, "sub_mode") == "touch" ? SubMode::TOUCH : SubMode::CLICK;
 
-    if (parameters.contains("deadzone_pct"))
+    if (auto v = readFloatParam(parameters, "deadzone_pct"))
     {
-        deadZone = parameters.at("deadzone_pct").get<float>() / 100.0f;
+        deadZone = *v / 100.0f;
     }
-    if (parameters.contains("overlap_pct"))
+    if (auto v = readFloatParam(parameters, "overlap_pct"))
     {
-        overlap = parameters.at("overlap_pct").get<float>() / 100.0f;
+        overlap = *v / 100.0f;
     }
-    sticky = parameters.contains("sticky") ? parameters.at("sticky").get<bool>() : false;
+    sticky = readBoolParam(parameters, "sticky", false);
 
     clickForceInput = readForceInput(parameters);
     readThresholds(parameters, "click", clickActivateThreshold, clickDeactivateThreshold);
@@ -1340,7 +1390,7 @@ bool DpadMode::DpadOutput::update(float x, float y)
 
 ScrollMode::ScrollMode(const nlohmann::json::object_t& parameters, OpenVRProfileInputType profileInputType)
 {
-    const std::string& scrollModeString = parameters.contains("scroll_mode") ? parameters.at("scroll_mode") : "discrete";
+    const std::string scrollModeString = readStringParam(parameters, "scroll_mode", "discrete");
     if (profileInputType == OpenVRProfileInputType::JOYSTICK)
     {
         if (scrollModeString == "discrete")
@@ -1468,10 +1518,10 @@ std::vector<InputState> ScrollMode::update(const InputState* inputStates, long c
 
 ScrollMode::JoystickDiscreteScrollBehavior::JoystickDiscreteScrollBehavior(const nlohmann::json::object_t& parameters)
 {
-    rate = parameters.contains("discrete_scroll_joystick_ratefactor") ? parameters.at("discrete_scroll_joystick_ratefactor").get<float>() : 1.0f;
-    scale = parameters.contains("discrete_scroll_joystick_scalefactor") ? parameters.at("discrete_scroll_joystick_scalefactor").get<float>() : 1.0f;
+    rate = readFloatParam(parameters, "discrete_scroll_joystick_ratefactor").value_or(1.0f);
+    scale = readFloatParam(parameters, "discrete_scroll_joystick_scalefactor").value_or(1.0f);
     // TODO: discrete_scroll_joystick_deadzone_horizontal
-    deadZone = parameters.contains("discrete_scroll_joystick_deadzone_vertical") ? parameters.at("discrete_scroll_joystick_deadzone_vertical").get<float>() : 0.1f;
+    deadZone = readFloatParam(parameters, "discrete_scroll_joystick_deadzone_vertical").value_or(0.1f);
 }
 
 void ScrollMode::JoystickDiscreteScrollBehavior::JoystickDiscreteScrollBehavior::update(const InputState* inputStates, long currentTime, long previousUpdateTime)
@@ -1489,8 +1539,8 @@ void ScrollMode::JoystickDiscreteScrollBehavior::JoystickDiscreteScrollBehavior:
 
 ScrollMode::JoystickSmoothScrollBehavior::JoystickSmoothScrollBehavior(const nlohmann::json::object_t& parameters)
 {
-    scale = parameters.contains("smooth_scroll_joystick_max_scroll_velocity") ? parameters.at("smooth_scroll_joystick_max_scroll_velocity").get<float>() : 20.0f;
-    deadZone = parameters.contains("smooth_scroll_joystick_min_input_magnitude") ? parameters.at("smooth_scroll_joystick_min_input_magnitude").get<float>() : 0.01f;
+    scale = readFloatParam(parameters, "smooth_scroll_joystick_max_scroll_velocity").value_or(20.0f);
+    deadZone = readFloatParam(parameters, "smooth_scroll_joystick_min_input_magnitude").value_or(0.01f);
 }
 
 void ScrollMode::JoystickSmoothScrollBehavior::JoystickSmoothScrollBehavior::update(const InputState* inputStates, long currentTime, long previousUpdateTime)
@@ -1531,8 +1581,8 @@ void ScrollMode::TrackpadSmoothScrollBehavior::TrackpadSmoothScrollBehavior::upd
 
 ToggleButtonMode::ToggleButtonMode(const nlohmann::json::object_t& parameters)
 {
-    clickInitialState = parameters.contains("click_initial_state") ? parameters.at("click_initial_state").get<bool>() : false;
-    touchInitialState = parameters.contains("touch_initial_state") ? parameters.at("touch_initial_state").get<bool>() : false;
+    clickInitialState = readBoolParam(parameters, "click_initial_state", false);
+    touchInitialState = readBoolParam(parameters, "touch_initial_state", false);
 
     button.readParameters(parameters);
 }
@@ -1716,12 +1766,12 @@ std::vector<InputState> ToggleButtonMode::update(const InputState* inputStates, 
 
 ScalarConstantMode::ScalarConstantMode(const nlohmann::json::object_t& parameters)
 {
-    onX = parameters.contains("on/x") ? parameters.at("on/x").get<float>() : 1.0f;
-    onY = parameters.contains("on/y") ? parameters.at("on/y").get<float>() : 1.0f;
-    onZ = parameters.contains("on/z") ? parameters.at("on/z").get<float>() : 1.0f;
-    offX = parameters.contains("off/x") ? parameters.at("off/x").get<float>() : 0.0f;
-    offY = parameters.contains("off/y") ? parameters.at("off/y").get<float>() : 0.0f;
-    offZ = parameters.contains("off/z") ? parameters.at("off/z").get<float>() : 0.0f;
+    onX = readFloatParam(parameters, "on/x").value_or(1.0f);
+    onY = readFloatParam(parameters, "on/y").value_or(1.0f);
+    onZ = readFloatParam(parameters, "on/z").value_or(1.0f);
+    offX = readFloatParam(parameters, "off/x").value_or(0.0f);
+    offY = readFloatParam(parameters, "off/y").value_or(0.0f);
+    offZ = readFloatParam(parameters, "off/z").value_or(0.0f);
 
     button.readParameters(parameters);
 }

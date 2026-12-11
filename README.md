@@ -1,3 +1,34 @@
+# Fork Changes
+
+Compared to upstream VapoR, this branch adds and fixes the following features, primarily to run OpenVR overlay apps such as PaperTracker (not tested with other software) on OpenXR runtimes like WiVRn / Monado, and to improve SteamVR controller binding compatibility:
+
+1. **Transparent Overlay Session Support (`XR_EXTX_overlay`)**:
+   - Uses the `XR_EXTX_overlay` extension for non-`VRApplication_Scene` applications (such as `VRApplication_Overlay` and background apps) so they run as transparent overlay sessions without taking focus from the main VR scene or rendering an opaque black background.
+   - Submits `0` composition layers when no overlay windows are visible, avoiding unnecessary compositing overhead.
+2. **`IVROverlay` Laser Pointer & Mouse Event Interaction**:
+   - Implements `PollNextOverlayEvent` with a per-overlay thread-safe event queue (`MouseMove`, `MouseButtonDown`, `MouseButtonUp`, `FocusEnter`, `FocusLeave`, `OverlayShown`, `OverlayHidden`, with consecutive move coalescing), along with `SetOverlayInputMethod` / `GetOverlayInputMethod`, `SetOverlayMouseScale` / `GetOverlayMouseScale`, `SetOverlayFlag` / `GetOverlayFlag` / `GetOverlayFlags`, `ComputeOverlayIntersection`, `IsHoverTargetOverlay`, `GetOverlayTextureSize`, and laser click haptic feedback.
+   - Performs ray-quad intersection from both controllers' OpenXR `aim/pose` and `trigger/value` with automatic active-hand switching, aligned to each overlay's `ORIGIN_SEATED` / `ORIGIN_STANDING` tracking universe, and fixes `uint32_t` overlay `sortOrder` sorting.
+   - Renders a controller laser beam and hit cursor dot while interactive overlays are visible (cyan on hover, orange when trigger is pressed).
+3. **SteamVR Input Binding JSON Parsing Fixes**:
+   - Handles string-encoded numeric/boolean parameters and `null` fields/arrays in SteamVR binding files, and fixes a double-free on `actionSet.sources` when binding parsing fails.
+4. **Device Geometry Stability & System Interface Fixes**:
+   - Snaps sub-`1e-5` floating-point noise and caches `IVRSystem::GetEyeToHeadTransform` with a small deadband (0.5 mm position / `1e-3` rotation) so per-frame OpenXR `xrLocateViews` jitter does not cause apps (such as PaperTracker calibration) to falsely detect an HMD hardware change.
+   - Implements `IVRSystem::GetSortedTrackedDeviceIndicesOfClass` with a proper return value.
+
+# Tested Environment
+
+- CachyOS, PaperTracker (via `Proton-RTSP-Wayland-GE-Beta4`), WiVRn 26.11
+
+It is recommended to use environment variables so that VapoR is only used for PaperTracker. Steam launch options for reference:
+
+```bash
+PRESSURE_VESSEL_FILESYSTEMS_RO=/opt/VapoR VR_OVERRIDE=/opt/VapoR LANG=C WINEDLLOVERRIDES="tabtip.exe=d" PROTON_USE_XALIA=0 DRI_PRIME=1 VKD3D_FEATURE_LEVEL=12_2 %command%
+```
+
+Developed with Gemini Neon. Please review the code yourself before using.
+
+---
+
 # Introduction
 
 VapoR is an implementation of an OpenVR runtime on top of OpenXR. It allows playing SteamVR/OpenVR games without using SteamVR.
@@ -35,22 +66,26 @@ For games that use action set input, VapoR will try to load a custom input bindi
 ## Config options
 
 The following config options currently exist:
+
 * `device_profile` - specifies the name of the device profile to use **if you are using a headset other than a Quest headset you MUST change this to one of the other profiles provided under `data/device_profiles` otherwise input and possibly other things may not work**
 * `fixes` - a nested JSON object listing the fixes to apply (see below)
 
 ## Fixes
 
 VapoR includes various "fixes" that can be manually set for specific games if necessary (see above for specifying game-specific configuration options). The following fixes currently exist:
+
 * `flip` - flip image if it is upside down
 
 # Roadmap
 
 **Current tested and known working games:**
+
 * Derail Valley (except loading screen background)
 * Vivecraft
 * Blade & Sorcery
 
 **Current status/supported features:**
+
 * Submitting frames
 * Getting device poses
 * Legacy input
@@ -63,20 +98,24 @@ VapoR includes various "fixes" that can be manually set for specific games if ne
 * Vive device profile
 
 **Phase 1:**
+
 * Make Derail Valley work
 * Make Vivecraft work
 * Add profiles/support for a range of popular headsets and controllers
 
 **Phase 2:**
+
 * Find games that make use of OpenVR edge cases or parts of the API (e.g. overlays, chaperone) that OpenComposite struggles with and make them work
 * Investigate issues that require manual "fixes" (e.g. inverted image) and make them not require manual fixing anymore
 * Improve performance hot spots in code if necessary
 * Dashboard for configuring input bindings, recentering, and other relevant options while in-game
 
 **Phase 3:**
+
 * Test with and support as many games and headsets/controllers as possible
 
 **Phase 4?:**
+
 * Hand tracking
 * Full-body tracking
 

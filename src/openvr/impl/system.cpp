@@ -48,9 +48,61 @@ bool SystemImpl::computeDistortion(Eye eye, float u, float v, DistortionCoordina
 Matrix34 SystemImpl::getEyeToHeadTransform(Eye eye)
 {
     vapor::FrameState frame = this->clientCore.backend->frameStates.getFrame(0);
-    OpenXR::View& view = eye == Eye::EYE_RIGHT ? frame.views.right : frame.views.left;
+    int eyeIdx = (eye == Eye::EYE_RIGHT) ? 1 : 0;
+    OpenXR::View& view = eyeIdx == 1 ? frame.views.right : frame.views.left;
     Matrix34 matrix;
     ::utils::poseToMatrix(view.pose, &matrix.m);
+
+    // Snap sub-1e-5 floating-point noise from OpenXR VIEW-space transforms
+    for (int r = 0; r < 3; r++)
+    {
+        for (int c = 0; c < 4; c++)
+        {
+            float& v = matrix.m[r][c];
+            if (std::abs(v) < 1e-5f)
+            {
+                v = 0.0f;
+            }
+            else if (c < 3 && std::abs(v - 1.0f) < 1e-5f)
+            {
+                v = 1.0f;
+            }
+            else if (c < 3 && std::abs(v + 1.0f) < 1e-5f)
+            {
+                v = -1.0f;
+            }
+        }
+    }
+
+    // Cache with a small deadband (0.5 mm position, 1e-3 rotation) so per-frame
+    // OpenXR xrLocateViews jitter does not look like an HMD/IPD hardware change.
+    std::lock_guard<std::mutex> lock(this->eyeTransformMutex);
+    if (this->cachedEyeToHeadValid[eyeIdx])
+    {
+        bool changed = false;
+        for (int r = 0; r < 3 && !changed; r++)
+        {
+            for (int c = 0; c < 3; c++)
+            {
+                if (std::abs(matrix.m[r][c] - this->cachedEyeToHead[eyeIdx].m[r][c]) > 1e-3f)
+                {
+                    changed = true;
+                    break;
+                }
+            }
+            if (!changed && std::abs(matrix.m[r][3] - this->cachedEyeToHead[eyeIdx].m[r][3]) > 5e-4f)
+            {
+                changed = true;
+            }
+        }
+        if (!changed)
+        {
+            return this->cachedEyeToHead[eyeIdx];
+        }
+    }
+
+    this->cachedEyeToHead[eyeIdx] = matrix;
+    this->cachedEyeToHeadValid[eyeIdx] = true;
     return matrix;
 }
 
@@ -116,7 +168,19 @@ Matrix34 SystemImpl::getRawZeroPoseToStandingAbsoluteTrackingPose()
 
 uint32_t SystemImpl::getSortedTrackedDeviceIndicesOfClass(TrackedDeviceClass trackedDeviceClass, uint32_t* indexes, uint32_t indexesCount, uint32_t relativeToIndex)
 {
-    STUB();
+    uint32_t found = 0;
+    for (uint32_t i = 0; i < 3; i++)
+    {
+        if (this->getTrackedDeviceClass(i) == trackedDeviceClass)
+        {
+            if (indexes != nullptr && found < indexesCount)
+            {
+                indexes[found] = i;
+            }
+            found++;
+        }
+    }
+    return found;
 }
 
 DeviceActivityLevel SystemImpl::getTrackedDeviceActivityLevel(uint32_t index)

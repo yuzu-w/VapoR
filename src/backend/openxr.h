@@ -126,7 +126,7 @@ namespace OpenXR
     class Session
     {
         public:
-            Session(const Instance& instance, XrSystemId system);
+            Session(const Instance& instance, XrSystemId system, bool overlay = false);
             ~Session();
 
             void attachActionSets(const std::vector<const ActionSet*>& actionSets) const;

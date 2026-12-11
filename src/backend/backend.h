@@ -23,7 +23,7 @@ namespace vapor
     class Backend
     {
         public:
-            Backend(const std::string& startupParamsString);
+            Backend(const std::string& startupParamsString, bool isOverlay = false);
             ~Backend();
             void loop();
             void waitForFirstFrame();
@@ -66,6 +66,7 @@ namespace vapor
             };
 
         private:
+            bool isOverlay = false;
             OpenXR::Instance* instance;
             OpenXR::Session* session;
             PFN_xrConvertTimespecTimeToTimeKHR xrConvertTimespecTimeToTimeKHR;
@@ -105,6 +106,8 @@ namespace vapor
             OpenXR::ActionSet* actionSet;
             std::vector<OpenXR::Action*> actions;
             std::vector<OpenXR::Space*> actionSpaces;
+            int aimPoseInputIndex[2] = {-1, -1};
+            int triggerValueInputIndex[2] = {-1, -1};
 
             void step(XrTime displayTime, XrDuration displayDuration);
             std::vector<OpenXR::Layer> render(XrTime displayTime);

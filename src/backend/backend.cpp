@@ -19,6 +19,7 @@
 #include "legacy_input.h"
 
 #include "image_capture/image_capture.h"
+#include "utils/matrix.h"
 
 #include <string>
 #include <cmath>
@@ -26,20 +27,26 @@
 
 using namespace vapor;
 
-Backend::Backend(const std::string& startupParamsString)
+Backend::Backend(const std::string& startupParamsString, bool isOverlay) : isOverlay(isOverlay)
 {
     config::paths::setDataDirs();
     config::config::loadConfig();
 
+    std::vector<std::string> extensions = {"XR_KHR_convert_timespec_time", "XR_FB_display_refresh_rate"};
+    if (this->isOverlay)
+    {
+        extensions.push_back(XR_EXTX_OVERLAY_EXTENSION_NAME);
+    }
+
     try
     {
-        this->instance = new OpenXR::Instance("VapoR", {"XR_KHR_convert_timespec_time", "XR_FB_display_refresh_rate"});
+        this->instance = new OpenXR::Instance("VapoR", extensions);
     }
     catch (const OpenXR::Instance::UnavailableException& exception)
     {
         throw InitialisationException();
     }
-    this->session = new OpenXR::Session(*this->instance, this->instance->getSystem());
+    this->session = new OpenXR::Session(*this->instance, this->instance->getSystem(), this->isOverlay);
     xrGetInstanceProcAddr(this->instance->handle, "xrConvertTimespecTimeToTimeKHR", (PFN_xrVoidFunction*) &this->xrConvertTimespecTimeToTimeKHR);
     xrGetInstanceProcAddr(this->instance->handle, "xrGetDisplayRefreshRateFB", (PFN_xrVoidFunction*) &this->xrGetDisplayRefreshRateFB);
 
@@ -130,6 +137,10 @@ Backend::Backend(const std::string& startupParamsString)
         this->actions.push_back(action);
         OpenXR::ActionSet::ActionBinding binding(*action, inputs[i].path);
         actionSetBindings.push_back(binding);
+        if (inputs[i].path == "/user/hand/left/input/aim/pose") this->aimPoseInputIndex[0] = i;
+        else if (inputs[i].path == "/user/hand/right/input/aim/pose") this->aimPoseInputIndex[1] = i;
+        else if (inputs[i].path == "/user/hand/left/input/trigger/value") this->triggerValueInputIndex[0] = i;
+        else if (inputs[i].path == "/user/hand/right/input/trigger/value") this->triggerValueInputIndex[1] = i;
     }
     this->actionSet->suggestBindings(this->inputProfile->getOpenXRInteractionProfileName(), actionSetBindings);
     this->session->attachActionSets({this->actionSet});
@@ -286,7 +297,7 @@ void Backend::loop()
         {
             this->step(displayTime, displayDuration);
             this->session->beginFrame();
-            std::vector<OpenXR::Layer> layers = this->render(displayTime);
+            std::vector<OpenXR::Layer> layers = shouldRender ? this->render(displayTime) : std::vector<OpenXR::Layer>{};
             this->session->endFrame(displayTime, layers);
         }
     }
@@ -531,7 +542,21 @@ void Backend::step(XrTime displayTime, XrDuration displayDuration)
         openVRInputStates.push_back(this->inputProfile->getOpenVRInputState(i, openXRInputStates));
     }
 
-    delete openXRInputStates;
+    PoseSet aimPoses[2]{};
+    float triggerValues[2] = {0.0f, 0.0f};
+    for (int h = 0; h < 2; h++)
+    {
+        if (this->aimPoseInputIndex[h] >= 0 && this->aimPoseInputIndex[h] < (int) this->openXRInputs.size())
+        {
+            aimPoses[h] = openXRInputStates[this->aimPoseInputIndex[h]].data.pose;
+        }
+        if (this->triggerValueInputIndex[h] >= 0 && this->triggerValueInputIndex[h] < (int) this->openXRInputs.size())
+        {
+            triggerValues[h] = openXRInputStates[this->triggerValueInputIndex[h]].data.f;
+        }
+    }
+
+    delete[] openXRInputStates;
 
     //
 
@@ -608,9 +633,8 @@ void Backend::step(XrTime displayTime, XrDuration displayDuration)
         }
         window->unlock();
     }
+    this->windowManager->updatePointerInteraction(aimPoses, triggerValues);
     this->windowManager->unlock();
-
-    // TODO: window manager events
 }
 
 std::vector<OpenXR::Layer> Backend::render(XrTime displayTime)
@@ -622,64 +646,81 @@ std::vector<OpenXR::Layer> Backend::render(XrTime displayTime)
 
     //
 
-    this->frameQueue->lockFrame();
-
-    bool hasFrame = this->frameQueue->hasDisplayFrame();
     OpenXR::ViewPair sceneViews = frame.renderViews;
-
-    for (int eye = 0; eye < 2; eye++)
+    if (!this->isOverlay)
     {
-        GLuint image = swapchains[eye]->acquireImage();
-        if (!swapchains[eye]->waitSwapchain(10000000l))
-        {
-            ABORT("Timeout waiting for swapchain image");
-        }
-        framebuffer->bindTexture(image);
+        this->frameQueue->lockFrame();
 
-        if (hasFrame)
+        bool hasFrame = this->frameQueue->hasDisplayFrame();
+
+        for (int eye = 0; eye < 2; eye++)
         {
-            image_capture::ImageCaptureBufferManager<std::tuple<OpenXR::View, openvr::TextureBounds>>* bufferManager = this->frameQueue->getCaptureBufferForEye(eye);
-            const image_capture::ImageCaptureBuffer* buffer = bufferManager->getCaptureBufferForDisplay();
-            const std::tuple<OpenXR::View, openvr::TextureBounds>& attachedData = bufferManager->getCurrentDisplayAttachedData();
-            if (buffer != nullptr)
+            GLuint image = swapchains[eye]->acquireImage();
+            if (!swapchains[eye]->waitSwapchain(10000000l))
             {
-                if (bufferManager->hasCaptureBufferChanged())
+                ABORT("Timeout waiting for swapchain image");
+            }
+            framebuffer->bindTexture(image);
+
+            if (hasFrame)
+            {
+                image_capture::ImageCaptureBufferManager<std::tuple<OpenXR::View, openvr::TextureBounds>>* bufferManager = this->frameQueue->getCaptureBufferForEye(eye);
+                const image_capture::ImageCaptureBuffer* buffer = bufferManager->getCaptureBufferForDisplay();
+                const std::tuple<OpenXR::View, openvr::TextureBounds>& attachedData = bufferManager->getCurrentDisplayAttachedData();
+                if (buffer != nullptr)
                 {
-                    std::array<OpenGL::ExternalMemory*, 2> externalMemory = buffer->importOpenGLMemory();
+                    if (bufferManager->hasCaptureBufferChanged())
+                    {
+                        std::array<OpenGL::ExternalMemory*, 2> externalMemory = buffer->importOpenGLMemory();
+                        for (int i = 0; i < 2; i++)
+                        {
+                            delete this->externalMemory[eye][i];
+                            delete this->srcTextures[eye][i];
+                            this->externalMemory[eye][i] = externalMemory[i];
+                            this->srcTextures[eye][i] = new OpenGL::Texture();
+                            this->srcTextures[eye][i]->attachExternalMemory(buffer->width, buffer->height, GL_RGBA8, *externalMemory[i], 0);
+                        }
+                        delete this->srcFramebuffers[eye];
+                        this->srcFramebuffers[eye] = new OpenGL::Framebuffer(buffer->width, buffer->height);
+                    }
+
+                    OpenGL::Texture* srcTexture = this->srcTextures[eye][buffer->getCurrentDisplayBufferIndex()];
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, srcFramebuffers[eye]->id);
+                    glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcTexture->id, 0);
+                    ABORT_ON_OPENGL_ERROR();
+                    // TODO: figure out why image is sometimes flipped
+                    const openvr::TextureBounds& textureBounds = std::get<1>(attachedData);
+                    int srcX1 = (int) std::roundf(buffer->width * textureBounds.uMin);
+                    int srcY1 = (int) std::roundf(buffer->height * textureBounds.vMin);
+                    int srcX2 = (int) std::roundf(buffer->width * textureBounds.uMax);
+                    int srcY2 = (int) std::roundf(buffer->height * textureBounds.vMax);
+                    glBlitFramebuffer(srcX1, vapor::config::fixes::flipImage ? srcY2 : srcY1, srcX2, vapor::config::fixes::flipImage ? srcY1 : srcY2, 0, 0, this->renderWidth, this->renderHeight, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                    ABORT_ON_OPENGL_ERROR();
+
+                    const OpenXR::View& view = std::get<0>(attachedData);
+                    switch (eye)
+                    {
+                        case 0:
+                            sceneViews.left = view;
+                            break;
+                        case 1:
+                            sceneViews.right = view;
+                            break;
+                    }
+                }
+                else
+                {
                     for (int i = 0; i < 2; i++)
                     {
                         delete this->externalMemory[eye][i];
-                        delete this->srcTextures[eye][i];
-                        this->externalMemory[eye][i] = externalMemory[i];
-                        this->srcTextures[eye][i] = new OpenGL::Texture();
-                        this->srcTextures[eye][i]->attachExternalMemory(buffer->width, buffer->height, GL_RGBA8, *externalMemory[i], 0);
+                        this->externalMemory[eye][i] = nullptr;
                     }
-                    delete this->srcFramebuffers[eye];
-                    this->srcFramebuffers[eye] = new OpenGL::Framebuffer(buffer->width, buffer->height);
-                }
+                    bufferManager->hasCaptureBufferChanged(); // to clear flag
 
-                OpenGL::Texture* srcTexture = this->srcTextures[eye][buffer->getCurrentDisplayBufferIndex()];
-                glBindFramebuffer(GL_READ_FRAMEBUFFER, srcFramebuffers[eye]->id);
-                glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, srcTexture->id, 0);
-                ABORT_ON_OPENGL_ERROR();
-                // TODO: figure out why image is sometimes flipped
-                const openvr::TextureBounds& textureBounds = std::get<1>(attachedData);
-                int srcX1 = (int) std::roundf(buffer->width * textureBounds.uMin);
-                int srcY1 = (int) std::roundf(buffer->height * textureBounds.vMin);
-                int srcX2 = (int) std::roundf(buffer->width * textureBounds.uMax);
-                int srcY2 = (int) std::roundf(buffer->height * textureBounds.vMax);
-                glBlitFramebuffer(srcX1, vapor::config::fixes::flipImage ? srcY2 : srcY1, srcX2, vapor::config::fixes::flipImage ? srcY1 : srcY2, 0, 0, this->renderWidth, this->renderHeight, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-                ABORT_ON_OPENGL_ERROR();
-
-                const OpenXR::View& view = std::get<0>(attachedData);
-                switch (eye)
-                {
-                    case 0:
-                        sceneViews.left = view;
-                        break;
-                    case 1:
-                        sceneViews.right = view;
-                        break;
+                    glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+                    //glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    ABORT_ON_OPENGL_ERROR();
                 }
             }
             else
@@ -689,36 +730,27 @@ std::vector<OpenXR::Layer> Backend::render(XrTime displayTime)
                     delete this->externalMemory[eye][i];
                     this->externalMemory[eye][i] = nullptr;
                 }
-                bufferManager->hasCaptureBufferChanged(); // to clear flag
 
                 glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-                //glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
                 glClear(GL_COLOR_BUFFER_BIT);
                 ABORT_ON_OPENGL_ERROR();
             }
-        }
-        else
-        {
-            for (int i = 0; i < 2; i++)
-            {
-                delete this->externalMemory[eye][i];
-                this->externalMemory[eye][i] = nullptr;
-            }
 
-            glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-            glClear(GL_COLOR_BUFFER_BIT);
-            ABORT_ON_OPENGL_ERROR();
+            swapchains[eye]->releaseImage();
         }
 
-        swapchains[eye]->releaseImage();
+        this->frameQueue->unlockFrame();
     }
-
-    this->frameQueue->unlockFrame();
 
     //
 
     this->windowManager->lock();
     const std::list<windows::Window*>& windows = this->windowManager->getWindowsForRender(frame.head, false);
+    if (this->isOverlay && windows.empty())
+    {
+        this->windowManager->unlock();
+        return {};
+    }
     for (auto& it: windows)
     {
         windows::Window* window = it;
@@ -755,6 +787,22 @@ std::vector<OpenXR::Layer> Backend::render(XrTime displayTime)
             window->render(this->windowRenderer, frame.head, *view);
         }
 
+        windows::WindowManager::LaserVisual laser = this->windowManager->getLaserVisual();
+        if (laser.active)
+        {
+            const OpenXR::PoseAndVelocity& headXrPose =
+                (laser.universe == openvr::TrackingUniverseOrigin::ORIGIN_SEATED)
+                    ? frame.head.local
+                    : frame.head.localFloor;
+            if (headXrPose.poseValid)
+            {
+                float headPoseMatrix[3][4];
+                utils::poseToMatrix(headXrPose.pose, &headPoseMatrix);
+                utils::multiplyMatrix(frame.head.offsetMatrix, headPoseMatrix);
+                this->windowRenderer->renderLaserBeam(headPoseMatrix, *view, laser.start, laser.end, laser.hitting, laser.pressed);
+            }
+        }
+
         overlaySwapchains[eye]->releaseImage();
     }
 
@@ -767,8 +815,10 @@ std::vector<OpenXR::Layer> Backend::render(XrTime displayTime)
 
     //
 
-    std::vector<OpenXR::Layer> layers = {
-        OpenXR::Layer {
+    std::vector<OpenXR::Layer> layers;
+    if (!this->isOverlay)
+    {
+        layers.push_back(OpenXR::Layer {
             .space = *this->localSpace,
 
             .leftPose = sceneViews.left.pose,
@@ -788,29 +838,29 @@ std::vector<OpenXR::Layer> Backend::render(XrTime displayTime)
             .rightImageWidth = this->renderWidth,
             .rightImageHeight = this->renderHeight,
             .rightImageIndex = 0
-        },
-        OpenXR::Layer {
-            .space = *this->localSpace,
+        });
+    }
+    layers.push_back(OpenXR::Layer {
+        .space = *this->localSpace,
 
-            .leftPose = frame.renderViews.left.pose,
-            .leftFov = frame.renderViews.left.fov,
-            .leftSwapchain = *overlaySwapchains[0],
-            .leftImageX = 0,
-            .leftImageY = 0,
-            .leftImageWidth = this->renderWidth,
-            .leftImageHeight = this->renderHeight,
-            .leftImageIndex = 0,
+        .leftPose = frame.renderViews.left.pose,
+        .leftFov = frame.renderViews.left.fov,
+        .leftSwapchain = *overlaySwapchains[0],
+        .leftImageX = 0,
+        .leftImageY = 0,
+        .leftImageWidth = this->renderWidth,
+        .leftImageHeight = this->renderHeight,
+        .leftImageIndex = 0,
 
-            .rightPose = frame.renderViews.right.pose,
-            .rightFov = frame.renderViews.right.fov,
-            .rightSwapchain = *overlaySwapchains[1],
-            .rightImageX = 0,
-            .rightImageY = 0,
-            .rightImageWidth = this->renderWidth,
-            .rightImageHeight = this->renderHeight,
-            .rightImageIndex = 0
-        }
-    };
+        .rightPose = frame.renderViews.right.pose,
+        .rightFov = frame.renderViews.right.fov,
+        .rightSwapchain = *overlaySwapchains[1],
+        .rightImageX = 0,
+        .rightImageY = 0,
+        .rightImageWidth = this->renderWidth,
+        .rightImageHeight = this->renderHeight,
+        .rightImageIndex = 0
+    });
 
     return layers;
 }

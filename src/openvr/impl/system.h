@@ -2,6 +2,7 @@
 
 #include "../types.h"
 #include <cstdint>
+#include <mutex>
 #include <vulkan/vulkan.h>
 #include "client_core.h"
 
@@ -67,5 +68,10 @@ namespace openvr
             uint32_t getAppContainerFilePaths(char* buffer, uint32_t bufferSize);
 
             const char* getRuntimeVersion();
+
+        private:
+            std::mutex eyeTransformMutex;
+            bool cachedEyeToHeadValid[2] = {false, false};
+            Matrix34 cachedEyeToHead[2]{};
     };
 }

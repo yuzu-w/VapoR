@@ -157,22 +157,51 @@ OverlayError OverlayImpl::setOverlayName(uint64_t handle, const char* name)
 
 OverlayError OverlayImpl::setOverlayFlag(uint64_t handle, uint32_t flags, bool enabled)
 {
-    // TODO: perform bitwise OR of new flags (or inverse of new flags, if enabled is false) with current flags
-    STUB_F("%lu %u %d", handle, flags, enabled);
+    TRACE_F("%lu %u %d", handle, flags, enabled);
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
+    }
+    if (enabled)
+    {
+        overlay->flags |= flags;
+    }
+    else
+    {
+        overlay->flags &= ~flags;
+    }
+    overlay->window->lock();
+    overlay->window->overlayFlags = overlay->flags;
+    overlay->window->unlock();
     return OverlayError::OVERLAY_ERROR_NONE;
 }
 
 OverlayError OverlayImpl::getOverlayFlag(uint64_t handle, uint32_t flags, bool* enabled)
 {
-    // TODO: perform bitwise AND of provided flags with current flags and return true if non-zero
-    STUB_F("%lu %u", handle, flags);
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
+    }
+    if (enabled != nullptr)
+    {
+        *enabled = (overlay->flags & flags) != 0;
+    }
     return OverlayError::OVERLAY_ERROR_NONE;
 }
 
 OverlayError OverlayImpl::getOverlayFlags(uint64_t handle, uint32_t* flags)
 {
-    // TODO
-    STUB_F("%lu", handle);
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
+    }
+    if (flags != nullptr)
+    {
+        *flags = overlay->flags;
+    }
     return OverlayError::OVERLAY_ERROR_NONE;
 }
 
@@ -522,7 +551,16 @@ OverlayError OverlayImpl::showOverlay(uint64_t handle)
         return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
     }
     overlay->window->lock();
+    bool wasVisible = overlay->window->visible;
     overlay->window->visible = true;
+    if (!wasVisible)
+    {
+        Event_0_9_15 ev{};
+        ev.type = EventType::EVENT_OVERLAY_SHOWN;
+        ev.trackedDeviceIndex = 0;
+        ev.ageSeconds = 0.0f;
+        overlay->window->pushOverlayEvent(ev);
+    }
     overlay->window->unlock();
     return OverlayError::OVERLAY_ERROR_NONE;
 }
@@ -536,7 +574,18 @@ OverlayError OverlayImpl::hideOverlay(uint64_t handle)
         return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
     }
     overlay->window->lock();
+    bool wasVisible = overlay->window->visible;
     overlay->window->visible = false;
+    overlay->window->cursorVisible = false;
+    overlay->window->cursorPressed = false;
+    if (wasVisible)
+    {
+        Event_0_9_15 ev{};
+        ev.type = EventType::EVENT_OVERLAY_HIDDEN;
+        ev.trackedDeviceIndex = 0;
+        ev.ageSeconds = 0.0f;
+        overlay->window->pushOverlayEvent(ev);
+    }
     overlay->window->unlock();
     return OverlayError::OVERLAY_ERROR_NONE;
 }
@@ -761,8 +810,17 @@ OverlayError OverlayImpl::releaseNativeOverlayTexture(uint64_t handle, void* nat
 
 OverlayError OverlayImpl::getOverlayTextureSize(uint64_t handle, uint32_t* width, uint32_t* height)
 {
-    // TODO
-    STUB_F("%lu", handle);
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
+    }
+    if (!overlay->window->getTextureSize(width, height))
+    {
+        if (width != nullptr) *width = 0;
+        if (height != nullptr) *height = 0;
+        return OverlayError::OVERLAY_ERROR_INVALID_TEXTURE;
+    }
     return OverlayError::OVERLAY_ERROR_NONE;
 }
 
@@ -775,36 +833,77 @@ OverlayError OverlayImpl::waitFrameSync(uint32_t timeout)
 
 bool OverlayImpl::pollNextOverlayEvent(uint64_t handle, Event_0_9_15* event, uint32_t bufferSize)
 {
-    // TODO
-    STUB_F("%lu", handle);
-    return false;
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return false;
+    }
+    return overlay->window->pollOverlayEvent(event, bufferSize);
 }
 
 OverlayError OverlayImpl::setOverlayInputMethod(uint64_t handle, OverlayInputMethod inputMethod)
 {
-    // TODO
-    STUB_F("%lu %d", handle, inputMethod);
+    TRACE_F("%lu %d", handle, inputMethod);
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
+    }
+    overlay->window->lock();
+    overlay->window->inputMethod = inputMethod;
+    overlay->window->unlock();
     return OverlayError::OVERLAY_ERROR_NONE;
 }
 
 OverlayError OverlayImpl::getOverlayInputMethod(uint64_t handle, OverlayInputMethod* inputMethod)
 {
-    // TODO
-    STUB_F("%lu", handle);
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
+    }
+    if (inputMethod != nullptr)
+    {
+        overlay->window->lock();
+        *inputMethod = overlay->window->inputMethod;
+        overlay->window->unlock();
+    }
     return OverlayError::OVERLAY_ERROR_NONE;
 }
 
 OverlayError OverlayImpl::setOverlayMouseScale(uint64_t handle, const Vector2* mouseScale)
 {
-    // TODO
-    STUB_F("%lu", handle);
+    TRACE_F("%lu", handle);
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
+    }
+    if (mouseScale == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_PARAMETER;
+    }
+    overlay->window->lock();
+    overlay->window->mouseScaleX = mouseScale->v[0];
+    overlay->window->mouseScaleY = mouseScale->v[1];
+    overlay->window->unlock();
     return OverlayError::OVERLAY_ERROR_NONE;
 }
 
 OverlayError OverlayImpl::getOverlayMouseScale(uint64_t handle, Vector2* mouseScale)
 {
-    // TODO
-    STUB_F("%lu", handle);
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
+    }
+    if (mouseScale != nullptr)
+    {
+        overlay->window->lock();
+        mouseScale->v[0] = overlay->window->mouseScaleX;
+        mouseScale->v[1] = overlay->window->mouseScaleY;
+        overlay->window->unlock();
+    }
     return OverlayError::OVERLAY_ERROR_NONE;
 }
 
@@ -838,9 +937,25 @@ OverlayError OverlayImpl::setOverlayIntersectionMask(uint64_t handle, OverlayInt
 
 bool OverlayImpl::computeOverlayIntersection(uint64_t handle, const OverlayIntersectionParams* params, OverlayIntersectionResults* results)
 {
-    // TODO
-    STUB_F("%lu", handle);
-    return false;
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr || params == nullptr || results == nullptr)
+    {
+        return false;
+    }
+    float origin[3] = {params->source.v[0], params->source.v[1], params->source.v[2]};
+    float dir[3] = {params->direction.v[0], params->direction.v[1], params->direction.v[2]};
+    float dist = 0.0f, u = 0.0f, v = 0.0f;
+    float hitPt[3] = {0.0f, 0.0f, 0.0f};
+    float normal[3] = {0.0f, 0.0f, 1.0f};
+    if (!overlay->window->intersectRay(origin, dir, &dist, &u, &v, &hitPt, &normal))
+    {
+        return false;
+    }
+    results->point = {{hitPt[0], hitPt[1], hitPt[2]}};
+    results->normal = {{normal[0], normal[1], normal[2]}};
+    results->uv = {{u, v}};
+    results->distance = dist;
+    return true;
 }
 
 bool OverlayImpl::handleControllerOverlayInteractionAsMouse(uint64_t handle, uint32_t controllerDeviceIndex)
@@ -852,23 +967,36 @@ bool OverlayImpl::handleControllerOverlayInteractionAsMouse(uint64_t handle, uin
 
 bool OverlayImpl::isHoverTargetOverlay(uint64_t handle)
 {
-    // TODO
-    STUB_F("%lu", handle);
-    return false;
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return false;
+    }
+    overlay->window->lock();
+    bool hovered = overlay->window->cursorVisible;
+    overlay->window->unlock();
+    return hovered;
 }
 
 OverlayError OverlayImpl::triggerLaserMouseHapticVibration(uint64_t handle, float durationSeconds, float frequency, float amplitude)
 {
-    // TODO
-    STUB_F("%lu", handle);
+    Overlay* overlay = getOverlay(handle);
+    if (overlay == nullptr)
+    {
+        return OverlayError::OVERLAY_ERROR_INVALID_HANDLE;
+    }
+    uint32_t devIdx = this->clientCore.backend->windowManager->getActiveLaserDeviceIndex();
+    if (devIdx == 1 || devIdx == 2)
+    {
+        int durationUs = (int) (durationSeconds * 1000000.0f);
+        this->clientCore.backend->hapticQueue->queueLegacyHapticEvent((int) (devIdx - 1), durationUs > 0 ? durationUs : 10000);
+    }
     return OverlayError::OVERLAY_ERROR_NONE;
 }
 
 uint32_t OverlayImpl::getPrimaryDashboardInputTrackedDevice()
 {
-    // TODO
-    STUB();
-    return 0;
+    return this->clientCore.backend->windowManager->getActiveLaserDeviceIndex();
 }
 
 uint64_t OverlayImpl::getGamepadFocusOverlay()

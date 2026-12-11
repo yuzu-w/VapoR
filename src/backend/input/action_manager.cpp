@@ -175,6 +175,7 @@ bool ActionManager::loadBinding(const std::string& filePath, InputProfile* input
         {
             delete source.mode;
         }
+        actionSet.sources.clear();
     }
 
     try
@@ -201,7 +202,7 @@ bool ActionManager::loadBinding(const std::string& filePath, InputProfile* input
                 continue;
             }
 
-            if (it.value().contains("sources"))
+            if (it.value().contains("sources") && it.value().at("sources").is_array())
             {
                 actionSet->sources.reserve(it.value().at("sources").size());
 
@@ -233,7 +234,9 @@ bool ActionManager::loadBinding(const std::string& filePath, InputProfile* input
 
                     Mode* mode;
                     const std::string& modeName = source.at("mode");
-                    json::object_t parameters = source.contains("parameters") ? source.at("parameters") : json::object();
+                    json::object_t parameters = (source.contains("parameters") && source.at("parameters").is_object())
+                        ? source.at("parameters").get<json::object_t>()
+                        : json::object_t();
                     if (modeName == "button")
                     {
                         mode = new ButtonMode(parameters);
@@ -360,7 +363,7 @@ bool ActionManager::loadBinding(const std::string& filePath, InputProfile* input
                 }
             }
 
-            if (it.value().contains("poses"))
+            if (it.value().contains("poses") && it.value().at("poses").is_array())
             {
                 for (const auto& source: it.value().at("poses"))
                 {
@@ -409,7 +412,7 @@ bool ActionManager::loadBinding(const std::string& filePath, InputProfile* input
                 }
             }
 
-            if (it.value().contains("haptics"))
+            if (it.value().contains("haptics") && it.value().at("haptics").is_array())
             {
                 for (const auto& haptic: it.value().at("haptics"))
                 {
@@ -461,7 +464,7 @@ bool ActionManager::loadBinding(const std::string& filePath, InputProfile* input
     }
     catch (const std::exception& exception)
     {
-        TRACE_F("Exception");
+        LOG("Exception while loading bindings from %s: %s", filePath.c_str(), exception.what());
         return false;
     }
 }

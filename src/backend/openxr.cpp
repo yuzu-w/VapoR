@@ -102,7 +102,7 @@ bool Instance::pollEvent(XrEventDataBuffer* event) const
     return result != XR_EVENT_UNAVAILABLE;
 }
 
-Session::Session(const Instance& instance, XrSystemId system): instance(instance), system(system)
+Session::Session(const Instance& instance, XrSystemId system, bool overlay): instance(instance), system(system)
 {
     this->internals = new PlatformInternals();
     PlatformInternals* internals = this->internals;
@@ -189,7 +189,13 @@ Session::Session(const Instance& instance, XrSystemId system): instance(instance
         .glxDrawable = internals->glxPbuffer,
         .glxContext = internals->glxContext
     };
-    sessionCreateInfo.next = &graphicsBindingOpenGlXlibKhr;
+    XrSessionCreateInfoOverlayEXTX overlayInfo {
+        .type = XR_TYPE_SESSION_CREATE_INFO_OVERLAY_EXTX,
+        .next = &graphicsBindingOpenGlXlibKhr,
+        .createFlags = 0,
+        .sessionLayersPlacement = 100
+    };
+    sessionCreateInfo.next = overlay ? static_cast<const void*>(&overlayInfo) : static_cast<const void*>(&graphicsBindingOpenGlXlibKhr);
     ABORT_ON_OPENXR_ERROR(xrCreateSession(this->instance.handle, &sessionCreateInfo, &this->handle));
 }
 
@@ -338,7 +344,7 @@ void Session::endFrame(XrTime displayTime, const std::vector<Layer>& layers) con
         .displayTime = displayTime,
         .environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE,
         .layerCount = (uint32_t) layersCount,
-        .layers = layersArray
+        .layers = layersCount > 0 ? layersArray : nullptr
     };
     ABORT_ON_OPENXR_ERROR(xrEndFrame(this->handle, &frameEndInfo));
 
@@ -346,7 +352,9 @@ void Session::endFrame(XrTime displayTime, const std::vector<Layer>& layers) con
     {
         if (layersArray[i]->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION)
         {
-            delete[] ((XrCompositionLayerProjection*) layersArray[i])->views;
+            auto* proj = (XrCompositionLayerProjection*) layersArray[i];
+            delete[] proj->views;
+            delete proj;
         }
     }
     delete[] layersArray;

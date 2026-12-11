@@ -19,6 +19,7 @@ namespace vapor
                 virtual bool shouldDisplay() const { return true; };
                 virtual const float (&getOverlayToWorldTransformMatrix() const)[3][4] = 0;
                 virtual void getHeadPoseToUse(const PoseSet& headPoseSet, float (*pose)[3][4]) const;
+                virtual openvr::TrackingUniverseOrigin getTrackingUniverse() const { return openvr::TrackingUniverseOrigin::ORIGIN_STANDING; };
                 virtual openvr::OverlayTransformType getTransformType() const { return openvr::OverlayTransformType::OVERLAY_TRANSFORM_TYPE_INVALID; };
         };
 
@@ -28,6 +29,7 @@ namespace vapor
                 AbsoluteTransform(openvr::TrackingUniverseOrigin trackingUniverse, const openvr::Matrix34& offset);
                 virtual const float (&getOverlayToWorldTransformMatrix() const)[3][4];
                 virtual void getHeadPoseToUse(const PoseSet& headPoseSet, float (*pose)[3][4]) const;
+                virtual openvr::TrackingUniverseOrigin getTrackingUniverse() const { return this->trackingUniverse; };
                 virtual openvr::OverlayTransformType getTransformType() const { return openvr::OverlayTransformType::OVERLAY_TRANSFORM_TYPE_ABSOLUTE; };
 
                 const openvr::TrackingUniverseOrigin trackingUniverse;

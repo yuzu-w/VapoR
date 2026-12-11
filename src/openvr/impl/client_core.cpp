@@ -9,13 +9,13 @@
 
 using namespace openvr;
 
-static void run(std::promise<vapor::Backend*>* promise, std::promise<bool>* finishPromise, const char* startupInfo)
+static void run(std::promise<vapor::Backend*>* promise, std::promise<bool>* finishPromise, const char* startupInfo, bool isOverlay)
 {
     TRACE_F("starting backend");
     vapor::Backend* backend;
     try
     {
-        backend = new vapor::Backend(startupInfo != nullptr ? startupInfo : "");
+        backend = new vapor::Backend(startupInfo != nullptr ? startupInfo : "", isOverlay);
     }
     catch (const vapor::Backend::InitialisationException& exception)
     {
@@ -39,7 +39,10 @@ InitError ClientCoreImpl::init(ApplicationType applicationType, const char* star
 {
     TRACE_F("%d, %s", applicationType, startupInfo);
 
-    if (applicationType != ApplicationType::APPLICATION_TYPE_SCENE && applicationType != ApplicationType::APPLICATION_TYPE_BACKGROUND)
+    bool isOverlay = (applicationType != ApplicationType::APPLICATION_TYPE_SCENE);
+    if (applicationType != ApplicationType::APPLICATION_TYPE_SCENE &&
+        applicationType != ApplicationType::APPLICATION_TYPE_OVERLAY &&
+        applicationType != ApplicationType::APPLICATION_TYPE_BACKGROUND)
     {
         LOG("Unsupported application type %d", applicationType);
     }
@@ -48,7 +51,7 @@ InitError ClientCoreImpl::init(ApplicationType applicationType, const char* star
     {
         std::promise<vapor::Backend*> promise;
         this->backendFinishedPromise = std::promise<bool>();
-        std::thread thread = std::thread(run, &promise, &this->backendFinishedPromise, startupInfo);
+        std::thread thread = std::thread(run, &promise, &this->backendFinishedPromise, startupInfo, isOverlay);
         thread.detach();
         vapor::Backend* backend = promise.get_future().get();
         if (backend == nullptr)
